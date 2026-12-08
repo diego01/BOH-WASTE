@@ -44,3 +44,7 @@ next-env.d.ts
 /.data/
 !.env.example
 !.env.supabase.example
+!.env.neon.example
+
+# first-admin temporary PIN
+/ADMIN-PIN.txt

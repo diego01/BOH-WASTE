@@ -9,6 +9,7 @@ export default async function UsersPage() {
     .select({
       id: schema.users.id,
       name: schema.users.name,
+      email: schema.users.email,
       role: schema.users.role,
       active: schema.users.active,
       mustChangePin: schema.users.mustChangePin,

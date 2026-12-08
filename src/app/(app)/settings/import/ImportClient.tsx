@@ -90,17 +90,17 @@ export function ImportClient() {
     <div className="pb-8">
       <p className="text-[15px] leading-snug text-ink/80">
         {tr(
-          "Load the product catalog (and optional users) from inventory.xlsx. You'll see a full summary before anything is saved. Re-importing updates products by code and never changes their available dayparts, area or active status.",
-          "Carga el catálogo de productos (y, si quieres, usuarios) desde inventory.xlsx. Verás un resumen completo antes de guardar. Reimportar actualiza los productos por código y nunca cambia sus horarios disponibles, área ni si están activos.",
+          "Load the product catalog from inventory.xlsx (optionally with users) or from the supplier case list (.csv: category, Item, UOM, Case Cost — the unit cost is worked out from the pack size). You'll see a full summary before anything is saved. Re-importing never changes products' available dayparts, area or active status.",
+          "Carga el catálogo desde inventory.xlsx (y, si quieres, usuarios) o desde la lista de cajas del proveedor (.csv: category, Item, UOM, Case Cost — el costo por unidad se calcula con el tamaño del empaque). Verás un resumen completo antes de guardar. Reimportar nunca cambia los horarios disponibles, el área ni si están activos.",
         )}
       </p>
 
       <label className="mt-4 flex h-16 cursor-pointer items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-brand bg-brand-soft font-semibold text-brand-dark">
         <IconUpload />
-        {file ? file.name : tr("Choose .xlsx file", "Elegir archivo .xlsx")}
+        {file ? file.name : tr("Choose .xlsx or .csv file", "Elegir archivo .xlsx o .csv")}
         <input
           type="file"
-          accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          accept=".xlsx,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/plain"
           className="sr-only"
           onChange={(e) => e.target.files?.[0] && load(e.target.files[0])}
         />

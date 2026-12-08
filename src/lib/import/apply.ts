@@ -81,9 +81,9 @@ function diff(p: InventoryParseResult["products"][number], e: ExistingProduct): 
 /** Client-safe preview (no PINs) annotated with new/update status against the DB. */
 export async function buildPreview(db: DB, parsed: InventoryParseResult): Promise<ImportPreview> {
   const existing = await db.select().from(schema.products);
-  const existingUsers = await db.select({ name: schema.users.name }).from(schema.users);
+  const existingUsers = await db.select({ email: schema.users.email }).from(schema.users);
   const existingCategories = (await db.select({ name: schema.categories.name }).from(schema.categories)).map((c) => c.name);
-  const userNames = new Set(existingUsers.map((u) => u.name.toLowerCase()));
+  const userEmails = new Set(existingUsers.map((u) => u.email).filter((e): e is string => !!e));
   const links = await db
     .select({ productId: schema.productCategories.productId, name: schema.categories.name })
     .from(schema.productCategories)
@@ -131,7 +131,7 @@ export async function buildPreview(db: DB, parsed: InventoryParseResult): Promis
       role: u.role,
       rawRole: u.rawRole,
       errors: u.errors,
-      status: userNames.has(u.name.toLowerCase()) ? "exists" : "new",
+      status: userEmails.has(u.email) ? "exists" : "new",
     })),
     issues: parsed.issues,
     existingCategories,
@@ -233,22 +233,23 @@ export async function applyImport(
     }
 
     if (overrides.importUsers) {
-      const existingNames = new Set(
-        (await tx.select({ name: schema.users.name }).from(schema.users)).map((u) => u.name.toLowerCase()),
+      const existingEmails = new Set(
+        (await tx.select({ email: schema.users.email }).from(schema.users)).map((u) => u.email).filter((e): e is string => !!e),
       );
       for (const u of parsed.users) {
         if (u.errors.length || !u.role) continue;
-        if (existingNames.has(u.name.toLowerCase())) {
+        if (existingEmails.has(u.email)) {
           result.usersSkipped++;
           continue;
         }
         await tx.insert(schema.users).values({
           name: u.name,
+          email: u.email,
           role: u.role,
           pinHash: await bcrypt.hash(u.pin, 10),
           mustChangePin: true,
         });
-        existingNames.add(u.name.toLowerCase());
+        existingEmails.add(u.email);
         result.usersCreated++;
       }
     }

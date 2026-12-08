@@ -30,6 +30,8 @@ export type ParsedProduct = {
 export type ParsedUser = {
   row: number;
   name: string;
+  /** Sign-in email (lowercase). Users without a valid one are skipped. */
+  email: string;
   role: Role | null;
   rawRole: string;
   /** Kept server-side only; never sent to the client preview. */
@@ -300,11 +302,13 @@ export async function parseInventory(data: ArrayBuffer | Buffer): Promise<Invent
   if (usersSheet) {
     const uh = headerIndex(usersSheet);
     const roleCol = uh.get("acceso") ?? uh.get("role") ?? uh.get("perfil");
+    const emailCol = uh.get("email") ?? uh.get("correo") ?? uh.get("e-mail");
     for (let r = 2; r <= usersSheet.rowCount; r++) {
       const row = usersSheet.getRow(r);
       const name = cellText(row.getCell(uh.get("name")!).value).replace(NBSP, " ").trim();
       const pinRaw = row.getCell(uh.get("pin")!).value;
       const rawRole = roleCol ? cellText(row.getCell(roleCol).value).trim() : "";
+      const email = emailCol ? cellText(row.getCell(emailCol).value).replace(NBSP, "").trim().toLowerCase() : "";
       if (!name && !cellText(pinRaw) && !rawRole) continue;
       const errors: string[] = [];
       const role = mapRole(rawRole);
@@ -315,7 +319,8 @@ export async function parseInventory(data: ArrayBuffer | Buffer): Promise<Invent
         const pinError = validatePin(pin, role);
         if (pinError) errors.push(pinError);
       }
-      users.push({ row: r, name, role, rawRole, pin, errors });
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.push(bi("Missing or invalid email", "Falta el correo o no es válido"));
+      users.push({ row: r, name, email, role, rawRole, pin, errors });
     }
     const pins = new Set(users.map((u) => u.pin));
     if (users.length > 1 && pins.size === 1) {

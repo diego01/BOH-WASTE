@@ -20,6 +20,8 @@ beforeAll(async () => {
   await migrate(db, { migrationsFolder: path.join(root, "drizzle") });
   await seedBase(db);
   parsed = await parseInventory(readFileSync(path.join(root, "..", "referencias", "inventory.xlsx")));
+  // The reference sheet predates email sign-in; give each user an email so they import.
+  parsed = { ...parsed, users: parsed.users.map((u, i) => ({ ...u, email: `user${i}@test.local`, errors: [] })) };
 }, 60_000);
 
 describe("import into the database", () => {
@@ -64,8 +66,8 @@ describe("import into the database", () => {
     expect(users).toHaveLength(parsed.users.length);
     for (const u of users) {
       expect(u.mustChangePin).toBe(true);
-      expect(u.pinHash).not.toBe(parsed.users.find((p) => p.name === u.name)!.pin);
-      expect(await bcrypt.compare(parsed.users.find((p) => p.name === u.name)!.pin, u.pinHash)).toBe(true);
+      expect(u.pinHash).not.toBe(parsed.users.find((p) => p.email === u.email)!.pin);
+      expect(await bcrypt.compare(parsed.users.find((p) => p.email === u.email)!.pin, u.pinHash)).toBe(true);
     }
   });
 
@@ -81,6 +83,17 @@ describe("import into the database", () => {
 
     const [filet] = await db.select().from(schema.products).where(eq(schema.products.code, "1"));
     expect(filet.availableDayparts).toEqual(["DINNER"]);
+  });
+
+  it("skips users without a valid email", async () => {
+    const noEmail: InventoryParseResult = {
+      ...parsed,
+      products: [],
+      users: [{ ...parsed.users[0], name: "Nobody", email: "", errors: ["Missing or invalid email||Falta el correo o no es válido"] }],
+    };
+    const r = await applyImport(db, noEmail, { categories: {}, types: {}, importUsers: true }, null);
+    expect(r.usersCreated).toBe(0);
+    expect(await db.select().from(schema.users).where(eq(schema.users.name, "Nobody"))).toHaveLength(0);
   });
 
   it("refuses rows without a type unless the admin picks one", async () => {

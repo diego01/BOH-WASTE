@@ -1,5 +1,6 @@
 "use server";
 
+import { randomInt } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { and, asc, count, eq, ne, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
@@ -8,10 +9,11 @@ import { db, schema } from "@/db";
 import { daypartEnum, productTypeEnum, roleEnum, unitEnum } from "@/db/schema";
 import { runAction, UserError } from "@/lib/actionResult";
 import { can } from "@/lib/auth/permissions";
-import { DAYPART_LABEL, validatePin } from "@/lib/domain";
+import { DAYPART_LABEL } from "@/lib/domain";
 import { bi } from "@/lib/i18n";
 import { refreezeFromCurrentMonth } from "@/lib/allowanceData";
 import { applyImport, buildPreview, type ImportOverrides } from "@/lib/import/apply";
+import { decodeText, isCaseList, parseCaseList, reconcileCaseList } from "@/lib/import/caseList";
 import { parseInventory } from "@/lib/import/inventory";
 
 const refresh = () => revalidatePath("/", "layout");
@@ -225,25 +227,38 @@ export async function deleteCategory(id: number) {
 
 // ---------- Users ----------
 
+/** Random 6-digit temporary PIN (valid for every profile); the person replaces it at first sign-in. */
+function temporaryPin(): string {
+  return String(randomInt(0, 1_000_000)).padStart(6, "0");
+}
+
 const userInput = z.object({
   id: z.uuid().optional(),
   name: z.string().trim().min(1, bi("Name is required", "El nombre es obligatorio")).max(60),
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .pipe(z.email(bi("Enter a valid email", "Escribe un correo válido"))),
   role: z.enum(roleEnum.enumValues),
   active: z.boolean(),
-  /** New users: initial PIN. Existing users: optional reset. Always a temporary PIN. */
-  pin: z.string().trim().optional(),
+  /** Existing users: generate a new temporary PIN. New users always get one. */
+  resetPin: z.boolean().optional(),
   unlock: z.boolean().optional(),
 });
 
+/** Returns the new temporary PIN when one was generated, so the Admin can hand it over. It is never stored in clear. */
 export async function saveUser(raw: z.input<typeof userInput>) {
   return runAction("users:manage", async (actor) => {
     const input = userInput.parse(raw);
-    const pin = input.pin || undefined;
-    if (!input.id && !pin) throw new UserError(bi("Set an initial PIN", "Define un PIN inicial"));
-    if (pin) {
-      const err = validatePin(pin, input.role);
-      if (err) throw new UserError(err);
-    }
+
+    const [taken] = await db
+      .select({ id: schema.users.id })
+      .from(schema.users)
+      .where(input.id ? and(eq(schema.users.email, input.email), ne(schema.users.id, input.id)) : eq(schema.users.email, input.email));
+    if (taken) throw new UserError(bi("That email is already used by another user", "Ese correo ya lo usa otro usuario"));
+
+    let pin: string | undefined;
 
     await db.transaction(async (tx) => {
       if (input.id) {
@@ -259,14 +274,14 @@ export async function saveUser(raw: z.input<typeof userInput>) {
             .where(and(eq(schema.users.role, "ADMIN"), eq(schema.users.active, true), ne(schema.users.id, input.id)));
           if (n === 0) throw new UserError(bi("This is the last active Admin. Make another Admin first.", "Es el último Admin activo. Primero crea otro Admin."));
         }
-        if (input.role === "ADMIN" && !pin && before.role !== "ADMIN") {
-          throw new UserError(bi("Promoting to Admin needs a new PIN (6+ digits)", "Para pasar a Admin se necesita un PIN nuevo (6+ dígitos)"));
-        }
+        // Admins need a 6+ digit PIN: promoting someone issues a fresh temporary one.
+        if (input.resetPin || (input.role === "ADMIN" && before.role !== "ADMIN")) pin = temporaryPin();
 
         await tx
           .update(schema.users)
           .set({
             name: input.name,
+            email: input.email,
             role: input.role,
             active: input.active,
             ...(pin ? { pinHash: await bcrypt.hash(pin, 10), mustChangePin: true, failedAttempts: 0, lockedUntil: null } : {}),
@@ -279,25 +294,33 @@ export async function saveUser(raw: z.input<typeof userInput>) {
           entity: "user",
           entityId: input.id,
           action: pin ? "update+pin.reset" : "update",
-          before: { name: before.name, role: before.role, active: before.active },
-          after: { name: input.name, role: input.role, active: input.active },
+          before: { name: before.name, email: before.email, role: before.role, active: before.active },
+          after: { name: input.name, email: input.email, role: input.role, active: input.active },
         });
       } else {
+        pin = temporaryPin();
         const [u] = await tx
           .insert(schema.users)
-          .values({ name: input.name, role: input.role, active: input.active, pinHash: await bcrypt.hash(pin!, 10), mustChangePin: true })
+          .values({
+            name: input.name,
+            email: input.email,
+            role: input.role,
+            active: input.active,
+            pinHash: await bcrypt.hash(pin, 10),
+            mustChangePin: true,
+          })
           .returning({ id: schema.users.id });
         await tx.insert(schema.auditLog).values({
           userId: actor.id,
           entity: "user",
           entityId: u.id,
           action: "create",
-          after: { name: input.name, role: input.role, active: input.active },
+          after: { name: input.name, email: input.email, role: input.role, active: input.active },
         });
       }
     });
     refresh();
-    return undefined;
+    return { temporaryPin: pin ?? null };
   });
 }
 
@@ -305,9 +328,16 @@ export async function saveUser(raw: z.input<typeof userInput>) {
 
 async function readFile(form: FormData) {
   const file = form.get("file");
-  if (!(file instanceof File) || file.size === 0) throw new UserError(bi("Choose an .xlsx file", "Elige un archivo .xlsx"));
+  if (!(file instanceof File) || file.size === 0) throw new UserError(bi("Choose an .xlsx or .csv file", "Elige un archivo .xlsx o .csv"));
   if (file.size > 5 * 1024 * 1024) throw new UserError(bi("File too large (max 5 MB)", "Archivo muy grande (máx. 5 MB)"));
-  return parseInventory(Buffer.from(await file.arrayBuffer()));
+  const buf = Buffer.from(await file.arrayBuffer());
+  // Supplier case list (category / Item / UOM / Case Cost) as .csv or tab-separated .txt.
+  if (/\.(csv|txt)$/i.test(file.name)) {
+    const text = decodeText(buf);
+    if (!isCaseList(text)) throw new UserError(bi("The file needs the columns Item, UOM and Case Cost", "El archivo debe tener las columnas Item, UOM y Case Cost"));
+    return reconcileCaseList(db, parseCaseList(text));
+  }
+  return parseInventory(buf);
 }
 
 export async function previewImport(form: FormData) {

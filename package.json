@@ -16,7 +16,10 @@
     "supabase:setup": "tsx scripts/db.ts seed --import --supabase",
     "supabase:migrate": "tsx scripts/db.ts migrate --supabase",
     "test-env:setup": "tsx scripts/db.ts reset --test && tsx scripts/db.ts seed --demo --test",
-    "test-env": "tsx scripts/testEnv.ts"
+    "test-env": "tsx scripts/testEnv.ts",
+    "neon:setup": "tsx scripts/db.ts seed --import --neon",
+    "neon:migrate": "tsx scripts/db.ts migrate --neon",
+    "db:copy": "tsx scripts/copyDb.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.8",

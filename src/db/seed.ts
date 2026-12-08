@@ -57,11 +57,12 @@ export async function seedBase(db: DB) {
  * First admin so someone can sign in and run the Excel import.
  * Only created when there is no admin at all.
  */
-export async function seedBootstrapAdmin(db: DB, name: string, pin: string) {
+export async function seedBootstrapAdmin(db: DB, name: string, email: string, pin: string) {
   const [{ n }] = await db.select({ n: count() }).from(schema.users).where(eq(schema.users.role, "ADMIN"));
   if (n > 0) return false;
   await db.insert(schema.users).values({
     name,
+    email: email.trim().toLowerCase(),
     role: "ADMIN",
     pinHash: await bcrypt.hash(pin, 10),
     mustChangePin: true,
@@ -70,17 +71,17 @@ export async function seedBootstrapAdmin(db: DB, name: string, pin: string) {
 }
 
 /** Demo users, one per profile. PINs are test values documented in .env.example. */
-export const DEMO_USERS: { name: string; role: schema.Role; pin: string }[] = [
-  { name: "Demo Admin", role: "ADMIN", pin: "111111" },
-  { name: "Demo Leader", role: "TEAM_LEADER", pin: "2222" },
-  { name: "Demo Member", role: "TEAM_MEMBER", pin: "3333" },
+export const DEMO_USERS: { name: string; email: string; role: schema.Role; pin: string }[] = [
+  { name: "Demo Admin", email: "admin@demo.test", role: "ADMIN", pin: "111111" },
+  { name: "Demo Leader", email: "leader@demo.test", role: "TEAM_LEADER", pin: "2222" },
+  { name: "Demo Member", email: "member@demo.test", role: "TEAM_MEMBER", pin: "3333" },
 ];
 
 export async function seedDemoUsers(db: DB) {
   for (const u of DEMO_USERS) {
     await db
       .insert(schema.users)
-      .values({ name: u.name, role: u.role, pinHash: await bcrypt.hash(u.pin, 10), mustChangePin: false })
+      .values({ name: u.name, email: u.email, role: u.role, pinHash: await bcrypt.hash(u.pin, 10), mustChangePin: false })
       .onConflictDoNothing();
   }
 }

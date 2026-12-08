@@ -110,6 +110,7 @@ describe("referencias/inventory.xlsx", () => {
   it("reads the users sheet", () => {
     expect(r.users.length).toBeGreaterThan(0);
     expect(r.users.filter((u) => u.role === "ADMIN").length).toBeGreaterThanOrEqual(1);
-    expect(r.users.flatMap((u) => u.errors)).toEqual([]);
+    // This sheet has no email column, so every user is flagged and would be skipped.
+    expect(r.users.every((u) => u.errors.some((e) => e.startsWith("Missing or invalid email")))).toBe(true);
   });
 });

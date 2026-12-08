@@ -17,18 +17,20 @@ export type DB = PgliteDatabase<typeof schema>;
 const globalForDb = globalThis as unknown as { __db?: DB; __pglite?: PGlite };
 
 /**
- * Hosted Postgres (Supabase) requires TLS. Its certificate is issued by the
- * provider's own CA: set DATABASE_CA_CERT (PEM) to verify it; without it the
- * connection is still encrypted but the server certificate isn't verified.
+ * Hosted Postgres requires TLS. Neon uses a publicly trusted certificate and
+ * is verified. Supabase's is issued by its own CA: set DATABASE_CA_CERT (PEM)
+ * to verify it; without it the connection is encrypted but not verified.
  */
-function pgConnection(url: string) {
+export function pgConnection(url: string) {
   const u = new URL(url);
   const local = ["localhost", "127.0.0.1", "::1"].includes(u.hostname);
   u.searchParams.delete("sslmode"); // our ssl option below must win over the URL's
+  u.searchParams.delete("channel_binding"); // Neon adds it; node-postgres negotiates SCRAM itself
   const ca = process.env.DATABASE_CA_CERT?.replace(/\\n/g, "\n");
   return {
     connectionString: u.toString(),
-    ssl: local ? undefined : ca ? { ca } : { rejectUnauthorized: false },
+    // Neon's certificate is publicly trusted, so it is always verified.
+    ssl: local ? undefined : ca ? { ca } : u.hostname.endsWith(".neon.tech") ? true : { rejectUnauthorized: false },
   };
 }
 

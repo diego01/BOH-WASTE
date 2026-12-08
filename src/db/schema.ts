@@ -47,7 +47,9 @@ export const store = pgTable("store", {
 
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
-  name: text("name").notNull().unique(),
+  name: text("name").notNull(),
+  /** Sign-in identity, stored lowercase. Null only for accounts created before email sign-in. */
+  email: text("email").unique(),
   role: roleEnum("role").notNull(),
   pinHash: text("pin_hash").notNull(),
   active: boolean("active").notNull().default(true),

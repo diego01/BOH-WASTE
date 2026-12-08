@@ -12,22 +12,33 @@ import { getT } from "@/lib/i18nServer";
 import { setLangCookie } from "../language/actions";
 
 const MAX_ATTEMPTS = 5;
+// Compared against when the email is unknown, so response time doesn't reveal which emails exist.
+const DUMMY_HASH = bcrypt.hashSync("no-account-pin", 10);
 const LOCK_MINUTES = 5;
 
 export type LoginState = { error?: string } | undefined;
+export type LoginResult = { ok: true; next: string; email: string; name: string } | { ok: false; error: string };
 
-export async function login(userId: string, pin: string): Promise<LoginState> {
+/**
+ * Email + PIN. Errors never reveal whether the email exists. On success the
+ * client remembers the account on this device and navigates to `next`.
+ */
+export async function login(emailRaw: string, pin: string): Promise<LoginResult> {
   const { t } = await getT();
-  const wrong = t("Wrong PIN", "PIN incorrecto");
-  const parsed = z.object({ userId: z.uuid(), pin: z.string().regex(/^\d{4,8}$/) }).safeParse({ userId, pin });
-  if (!parsed.success) return { error: wrong };
+  const wrong = { ok: false as const, error: t("Wrong email or PIN", "Correo o PIN incorrecto") };
+  const parsed = z.object({ email: z.email(), pin: z.string().regex(/^\d{4,8}$/) }).safeParse({ email: emailRaw.trim().toLowerCase(), pin });
+  if (!parsed.success) return wrong;
 
-  const [user] = await db.select().from(schema.users).where(eq(schema.users.id, userId));
-  if (!user || !user.active) return { error: wrong };
+  const [user] = await db.select().from(schema.users).where(eq(schema.users.email, parsed.data.email));
+  if (!user || !user.active) {
+    await bcrypt.compare(pin, DUMMY_HASH); // same timing whether or not the account exists
+    return wrong;
+  }
 
   if (user.lockedUntil && user.lockedUntil > new Date()) {
     const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
     return {
+      ok: false,
       error: t(`Too many attempts. Try again in ${mins} min or ask an Admin.`, `Demasiados intentos. Intenta en ${mins} min o pide ayuda a un Admin.`),
     };
   }
@@ -43,19 +54,15 @@ export async function login(userId: string, pin: string): Promise<LoginState> {
         lockedUntil: lock ? new Date(Date.now() + LOCK_MINUTES * 60000) : null,
       })
       .where(eq(schema.users.id, user.id));
-    const left = MAX_ATTEMPTS - attempts;
-    return {
-      error: lock
-        ? t(`Too many attempts. Locked for ${LOCK_MINUTES} min.`, `Demasiados intentos. Bloqueado por ${LOCK_MINUTES} min.`)
-        : t(`Wrong PIN (${left} left)`, `PIN incorrecto (quedan ${left})`),
-    };
+    if (lock) return { ok: false, error: t(`Too many attempts. Locked for ${LOCK_MINUTES} min.`, `Demasiados intentos. Bloqueado por ${LOCK_MINUTES} min.`) };
+    return wrong;
   }
 
   await db.update(schema.users).set({ failedAttempts: 0, lockedUntil: null }).where(eq(schema.users.id, user.id));
   await createSession(user);
   // Each person's saved language follows them on a shared phone.
   if (isLang(user.language)) await setLangCookie(user.language);
-  redirect(user.mustChangePin ? "/change-pin" : "/log");
+  return { ok: true, next: user.mustChangePin ? "/change-pin" : "/log", email: parsed.data.email, name: user.name };
 }
 
 export async function logout() {

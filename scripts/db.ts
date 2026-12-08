@@ -8,6 +8,7 @@
  *   npm run test-env:setup      (re)create the local TEST database with demo data
  *   npm run supabase:setup      migrations + base config + products/users from inventory.xlsx on Supabase (.env.supabase)
  *   npm run supabase:migrate    apply new migrations on Supabase
+ *   npm run neon:setup / neon:migrate   same, on Neon (.env.neon)
  *
  * With local PGlite, stop `npm run dev` first: the data dir is single-process.
  */
@@ -18,22 +19,30 @@ if (process.argv.includes("--test")) {
   process.env.PGLITE_DIR = TEST_PGLITE_DIR;
   process.env.DATABASE_URL = "";
 }
-// --supabase: use the hosted database from .env.supabase (git-ignored) instead of the local one.
-if (process.argv.includes("--supabase")) config({ path: ".env.supabase", override: true, quiet: true });
+// --supabase / --neon: use a hosted database from .env.supabase / .env.neon (git-ignored).
+const hosted = ["supabase", "neon"].find((h) => process.argv.includes(`--${h}`));
+if (hosted) config({ path: `.env.${hosted}`, override: true, quiet: true });
 config({ path: [".env.local", ".env"], quiet: true });
-if (process.argv.includes("--supabase") && !process.env.DATABASE_URL) {
-  console.error("Missing DATABASE_URL in waste-app/.env.supabase");
+if (hosted && !process.env.DATABASE_URL) {
+  console.error(`Missing DATABASE_URL in waste-app/.env.${hosted}`);
   process.exit(1);
 }
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { randomInt } from "node:crypto";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { migrate as migratePglite } from "drizzle-orm/pglite/migrator";
 import { migrate as migratePg } from "drizzle-orm/node-postgres/migrator";
 import { closeDb, getDb } from "../src/db";
 import { seedBase, seedBootstrapAdmin, seedDemoAllowances, seedDemoUsers } from "../src/db/seed";
 import { seedDemoEntries } from "../src/db/seedDemoEntries";
+import { decodeText, parseCaseList, reconcileCaseList } from "../src/lib/import/caseList";
 import { parseInventory } from "../src/lib/import/inventory";
 import { applyImport } from "../src/lib/import/apply";
+
+function flagValue(flags: string[], name: string): string | undefined {
+  const i = flags.indexOf(name);
+  return i >= 0 ? flags[i + 1] : undefined;
+}
 
 const migrationsFolder = path.join(process.cwd(), "drizzle");
 
@@ -82,16 +91,32 @@ async function main() {
 
     if (flags.includes("--import")) {
       // Real start: catalog + users from referencias/inventory.xlsx, no demo data.
-      const file = path.join(process.cwd(), "..", "referencias", "inventory.xlsx");
-      const parsed = await parseInventory(readFileSync(file));
-      const r = await applyImport(db, parsed, { categories: {}, types: {}, importUsers: true }, null);
-      console.log(`✓ inventory.xlsx: ${r.productsCreated} products, ${r.usersCreated} users (temporary PINs)`);
+      // --file <path> picks another Excel; users are imported only with --with-users.
+      const file = flagValue(flags, "--file") ?? path.join(process.cwd(), "..", "referencias", "inventory.xlsx");
+      // .csv / .txt = supplier case list (costs per case, converted to per-unit).
+      const parsed = /\.(csv|txt)$/i.test(file)
+        ? await reconcileCaseList(db, parseCaseList(decodeText(readFileSync(file))))
+        : await parseInventory(readFileSync(file));
+      for (const i of parsed.issues) console.log(`${i.level === "info" ? "·" : "!"} ${i.message.split("||")[0]}`);
+      const r = await applyImport(db, parsed, { categories: {}, types: {}, importUsers: flags.includes("--with-users") }, null);
+      console.log(`✓ ${path.basename(file)}: ${r.productsCreated} new products, ${r.productsUpdated} updated, ${r.usersCreated} users`);
     }
 
-    const name = process.env.BOOTSTRAP_ADMIN_NAME;
-    const pin = process.env.BOOTSTRAP_ADMIN_PIN;
-    if (name && pin) {
-      if (await seedBootstrapAdmin(db, name, pin)) console.log(`✓ bootstrap admin "${name}" (must change PIN)`);
+    // First Admin: --admin-email <email> --admin-name <name>. A random temporary PIN is written to
+    // ADMIN-PIN.txt (git-ignored) instead of the console; it must be changed at first sign-in.
+    const adminEmail = flagValue(flags, "--admin-email") ?? process.env.BOOTSTRAP_ADMIN_EMAIL;
+    const adminName = flagValue(flags, "--admin-name") ?? process.env.BOOTSTRAP_ADMIN_NAME ?? "Admin";
+    if (adminEmail) {
+      const pin = process.env.BOOTSTRAP_ADMIN_PIN ?? String(randomInt(0, 100_000_000)).padStart(8, "0");
+      if (await seedBootstrapAdmin(db, adminName, adminEmail, pin)) {
+        if (!process.env.BOOTSTRAP_ADMIN_PIN) {
+          writeFileSync("ADMIN-PIN.txt", `Email: ${adminEmail.toLowerCase()}
+Temporary PIN: ${pin}
+Delete this file after your first sign-in.
+`);
+          console.log(`✓ first Admin ${adminEmail.toLowerCase()} — temporary PIN saved in waste-app/ADMIN-PIN.txt`);
+        } else console.log(`✓ first Admin ${adminEmail.toLowerCase()} (must change PIN)`);
+      } else console.log("· an Admin already exists; none created");
     }
     return;
   }
